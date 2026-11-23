@@ -20,7 +20,7 @@ DB_CONFIG = {
     "port": int(os.getenv("POSTGRES_PORT", "5439")),
     "dbname": os.getenv("POSTGRES_DB", "safety_planner"),
     "user": os.getenv("POSTGRES_USER", "sp_admin"),
-    "password": os.getenv("POSTGRES_PASSWORD", "sp_secret"),
+    "password": os.getenv("POSTGRES_PASSWORD", ""),
 }
 
 # LLM

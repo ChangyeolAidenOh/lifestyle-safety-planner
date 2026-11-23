@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_DB: safety_planner
       POSTGRES_USER: sp_admin
-      POSTGRES_PASSWORD: sp_secret
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
     ports:
       - "5439:5432"
     volumes:
