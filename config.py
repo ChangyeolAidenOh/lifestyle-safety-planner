@@ -17,7 +17,7 @@ SAMPLE_DIR = DATA_DIR / "sample"
 USE_CSV_FALLBACK = os.getenv("USE_CSV_FALLBACK", "true").lower() == "true"
 DB_CONFIG = {
     "host": os.getenv("POSTGRES_HOST", "localhost"),
-    "port": int(os.getenv("POSTGRES_PORT", "5434")),
+    "port": int(os.getenv("POSTGRES_PORT", "5439")),
     "dbname": os.getenv("POSTGRES_DB", "safety_planner"),
     "user": os.getenv("POSTGRES_USER", "sp_admin"),
     "password": os.getenv("POSTGRES_PASSWORD", "sp_secret"),
