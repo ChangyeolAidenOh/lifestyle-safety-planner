@@ -1,35 +1,43 @@
-"""Database connection with CSV fallback.
+"""Database access with CSV fallback.
 
-CSV fallback is first-class for Streamlit Cloud (zero cost).
-PostgreSQL used locally for development.
+Locally, with USE_CSV_FALLBACK=false, datasets are read from the PostgreSQL
+raw schema (filled by scripts/load_to_postgres.py). On Streamlit Cloud, or
+when the database is unreachable, the same datasets are read from CSV files
+under data/.
 """
 
-import os
 import logging
-import streamlit as st
 from contextlib import contextmanager
-from pathlib import Path
 
 import pandas as pd
+import streamlit as st
 
-logger = logging.getLogger(__name__)
-
-# Conditional import for Streamlit Cloud compatibility
 try:
     import psycopg2
-    import psycopg2.extras
     HAS_PSYCOPG2 = True
 except ImportError:
     HAS_PSYCOPG2 = False
 
-from config import DB_CONFIG, USE_CSV_FALLBACK, SAMPLE_DIR
+from config import DATA_DIR, DB_CONFIG, USE_CSV_FALLBACK
+
+logger = logging.getLogger(__name__)
+
+# Dataset name used by the dashboard -> raw table with the same columns
+RAW_TABLES = {
+    "safety_traffic": "raw.traffic_accidents",
+    "safety_crime": "raw.crime_stats",
+    "safety_flood": "raw.flood_history",
+    "safety_medical_access": "raw.medical_facilities",
+    "safety_air_quality": "raw.air_quality",
+    "safety_fire": "raw.fire_stats",
+}
 
 
 @contextmanager
 def get_conn():
-    """Context manager for PostgreSQL connection."""
-    if USE_CSV_FALLBACK or not HAS_PSYCOPG2:
-        raise RuntimeError("CSV fallback mode active; use load_csv() instead.")
+    """Context manager for a PostgreSQL connection."""
+    if not HAS_PSYCOPG2:
+        raise RuntimeError("psycopg2 is not installed.")
     conn = psycopg2.connect(**DB_CONFIG)
     try:
         yield conn
@@ -42,41 +50,64 @@ def get_conn():
 
 
 def query_df(sql, params=None):
-    """Execute SQL and return DataFrame. Falls back to CSV if configured."""
-    if USE_CSV_FALLBACK:
-        logger.info("CSV fallback active; SQL queries not available.")
-        return pd.DataFrame()
-    with get_conn() as conn:
-        return pd.read_sql(sql, conn, params=params)
+    """Execute SQL and return the result as a DataFrame."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(sql, params)
+        columns = [d[0] for d in cur.description]
+        return pd.DataFrame(cur.fetchall(), columns=columns)
 
-@st.cache_data
-def load_csv(name, subdir="sample"):
-    """Load CSV from data directory.
 
-    Args:
-        name: filename without extension
-        subdir: subdirectory under data/ (default: sample)
-    """
-    from config import DATA_DIR
-    path = DATA_DIR / subdir / f"{name}.csv"
-    if not path.exists():
-        logger.warning("CSV not found: %s", path)
-        return pd.DataFrame()
-    df = pd.read_csv(path)
-    # Auto-parse date columns
+def _coerce_numeric(df):
+    """Convert object columns holding only ints/floats (NULLs allowed) to numeric dtype."""
+    for col in df.columns:
+        if df[col].dtype != object:
+            continue
+        values = df[col].dropna()
+        if values.empty:
+            continue
+        if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in values):
+            df[col] = pd.to_numeric(df[col])
+    return df
+
+
+def _parse_dates(df):
     for col in df.columns:
         if "date" in col.lower():
             df[col] = pd.to_datetime(df[col], errors="coerce")
     return df
 
 
+def _read_csv(name, subdir):
+    path = DATA_DIR / subdir / f"{name}.csv"
+    if not path.exists():
+        logger.warning("CSV not found: %s", path)
+        return pd.DataFrame()
+    return pd.read_csv(path, encoding="utf-8-sig")
+
+
+@st.cache_data
+def load_csv(name, subdir="sample"):
+    """Load a dashboard dataset by name.
+
+    Reads the matching raw table when USE_CSV_FALLBACK is off; otherwise, or
+    when the database read fails, reads data/<subdir>/<name>.csv.
+    """
+    table = RAW_TABLES.get(name)
+    if table and not USE_CSV_FALLBACK and HAS_PSYCOPG2:
+        try:
+            df = query_df(f"SELECT * FROM {table}")
+            df = df.drop(columns=["id", "collected_at"], errors="ignore")
+            return _parse_dates(_coerce_numeric(df))
+        except Exception as e:
+            logger.warning("DB read failed for %s, using CSV: %s", table, e)
+    return _parse_dates(_read_csv(name, subdir))
+
+
 def load_safety_data(category):
-    """Load safety data by category. Tries DB first, falls back to CSV."""
-    if not USE_CSV_FALLBACK and HAS_PSYCOPG2:
-        sql = """
-            SELECT * FROM staging.location_safety
-            WHERE category = %s
-            ORDER BY sido, sigungu, dong
-        """
-        return query_df(sql, params=(category,))
-    return load_csv(f"safety_{category}")
+    """District-level metrics for one category from staging.location_safety."""
+    return query_df(
+        "SELECT sigungu, metric_name, metric_value, year "
+        "FROM staging.location_safety WHERE category = %s "
+        "ORDER BY sigungu, metric_name, year",
+        (category,),
+    )

@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS raw.medical_facilities (
 
 CREATE TABLE IF NOT EXISTS raw.air_quality (
     id              SERIAL PRIMARY KEY,
-    measure_date    DATE NOT NULL,
+    measure_date    TIMESTAMP NOT NULL,
     station_name    VARCHAR(50),
     sido            VARCHAR(20),
     pm10            DOUBLE PRECISION,
