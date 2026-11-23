@@ -1,8 +1,12 @@
 """Safety scoring engine.
 
 Approach: Match user location to nearest district (sigungu),
-then compare that district's metrics against all districts.
-Buffer radius is kept for map display only.
+then compare that district's metrics against all Seoul districts.
+
+Every dataset is first normalized to Seoul rows with a 'district' column,
+using the same rule as the staging SQL in scripts/load_to_postgres.py:
+rows outside Seoul are dropped, and '서울특별시 종로구1', '서울 종로구'
+and '종로구' all map to '종로구'.
 
 Computes per-category safety levels using percentile ranking,
 then applies time-weighted average across location types.
@@ -36,6 +40,9 @@ DISTRICT_CENTROIDS = {
     "강남구": (37.5172, 127.0473), "송파구": (37.5145, 127.1050),
     "강동구": (37.5301, 127.1238),
 }
+
+DISTRICT_PATTERN = r"([가-힣]+구)"
+DISTRICT_SOURCE_COLUMNS = ["sigungu", "gu", "station_name"]
 
 
 @dataclass
@@ -73,21 +80,55 @@ def match_district(lat, lng):
     return best_name, round(best_dist, 2)
 
 
-def match_district_in_df(df, district_name):
-    """Filter DataFrame rows matching a district name.
+def add_district(df):
+    """Keep Seoul rows and add a normalized 'district' column.
 
-    Handles variations like '서울특별시 강남구1', '서울 강남구', '강남구'.
+    Rows without a sido are treated as Seoul (every dashboard dataset is
+    Seoul-scoped except the nationwide traffic data, which carries sido).
+    Rows whose district is not one of the 25 Seoul districts are dropped.
+    Idempotent: a frame that already has 'district' is returned unchanged.
     """
-    if df.empty:
+    if df.empty or "district" in df.columns:
         return df
 
-    for col in ["sigungu", "gu", "station_name"]:
-        if col in df.columns:
-            mask = df[col].astype(str).str.contains(district_name, na=False)
-            if mask.any():
-                return df[mask].copy()
+    out = df
+    if "sido" in out.columns:
+        sido = out["sido"].fillna("서울").astype(str)
+        out = out[sido.str.startswith("서울")]
 
-    return pd.DataFrame()
+    source = next((c for c in DISTRICT_SOURCE_COLUMNS if c in out.columns), None)
+    if source is None:
+        return out.iloc[0:0]
+
+    out = out.copy()
+    out["district"] = out[source].astype(str).str.extract(DISTRICT_PATTERN, expand=False)
+    return out[out["district"].isin(DISTRICT_CENTROIDS)]
+
+
+def match_district_in_df(df, district_name):
+    """Seoul rows of one district (exact match on the normalized name)."""
+    df = add_district(df)
+    if df.empty:
+        return df
+    return df[df["district"] == district_name].copy()
+
+
+def district_distribution(df_all, value_col=None, agg="sum"):
+    """Per-district values across Seoul, used as the percentile reference.
+
+    For counts and sums, districts with no rows count as 0 so the reference
+    always covers all 25 districts. For means, districts without data are
+    left out, since a missing reading is not a zero reading.
+    """
+    df_all = add_district(df_all)
+    if value_col is None:
+        per_district = df_all.groupby("district").size()
+    else:
+        per_district = df_all.groupby("district")[value_col].agg(agg)
+
+    if agg == "mean":
+        return per_district.dropna().values
+    return per_district.reindex(list(DISTRICT_CENTROIDS), fill_value=0).values
 
 
 def percentile_level(value, distribution):
@@ -101,24 +142,11 @@ def percentile_level(value, distribution):
     return "red", round(pct, 1)
 
 
-def _group_col(df, candidates):
-    """Find which grouping column exists in the DataFrame."""
-    for col in candidates:
-        if col in df.columns:
-            return col
-    return None
-
-
 def score_traffic(df_district, df_all):
     if df_district.empty:
         return "green", 0.0, "No traffic accident data for this district."
     count = df_district["accident_count"].sum()
-    gcol = _group_col(df_all, ["sigungu", "sido"])
-    if gcol:
-        all_counts = df_all.groupby(gcol)["accident_count"].sum().values
-    else:
-        return "yellow", 50.0, f"Accidents: {count}"
-    level, pct = percentile_level(count, all_counts)
+    level, pct = percentile_level(count, district_distribution(df_all, "accident_count"))
     return level, pct, f"District accidents: {count} (percentile {pct:.0f}%)"
 
 
@@ -126,12 +154,7 @@ def score_crime(df_district, df_all):
     if df_district.empty:
         return "green", 0.0, "No crime data for this district."
     count = df_district["occurrence"].sum()
-    gcol = _group_col(df_all, ["sigungu", "sido"])
-    if gcol:
-        all_counts = df_all.groupby(gcol)["occurrence"].sum().values
-    else:
-        return "yellow", 50.0, f"Crime occurrences: {count}"
-    level, pct = percentile_level(count, all_counts)
+    level, pct = percentile_level(count, district_distribution(df_all, "occurrence"))
     return level, pct, f"District crime: {count} (percentile {pct:.0f}%)"
 
 
@@ -139,7 +162,7 @@ def score_air_quality(df_district, df_all):
     if df_district.empty:
         return "green", 0.0, "No air quality data for this district."
     avg_pm25 = df_district["pm25"].mean()
-    all_avgs = df_all.groupby("station_name")["pm25"].mean().dropna().values
+    all_avgs = district_distribution(df_all, "pm25", agg="mean")
     if len(all_avgs) == 0:
         return "yellow", 50.0, f"PM2.5 avg: {avg_pm25:.1f}"
     level, pct = percentile_level(avg_pm25, all_avgs)
@@ -150,12 +173,8 @@ def score_medical_access(df_district, df_all):
     if df_district.empty:
         return "red", 90.0, "No medical facility data for this district."
     count = len(df_district)
-    gcol = _group_col(df_all, ["sigungu", "sido"])
-    if gcol:
-        all_counts = df_all.groupby(gcol).size().values
-    else:
-        return "yellow", 50.0, f"Medical facilities: {count}"
-    level, pct = percentile_level(count, all_counts)
+    level, pct = percentile_level(count, district_distribution(df_all))
+    # More facilities means better access, so the scale is inverted.
     inv_level = {"green": "red", "yellow": "yellow", "red": "green"}.get(level, level)
     inv_pct = 100 - pct
     return inv_level, inv_pct, f"Medical facilities: {count}"
@@ -165,12 +184,7 @@ def score_flood(df_district, df_all):
     if df_district.empty:
         return "green", 0.0, "No flood history for this district."
     count = len(df_district)
-    gcol = _group_col(df_all, ["gu", "sigungu"])
-    if gcol:
-        all_counts = df_all.groupby(gcol).size().values
-    else:
-        return "yellow", 50.0, f"Flood records: {count}"
-    level, pct = percentile_level(count, all_counts)
+    level, pct = percentile_level(count, district_distribution(df_all))
     return level, pct, f"Flood records: {count} (percentile {pct:.0f}%)"
 
 
@@ -178,12 +192,7 @@ def score_fire(df_district, df_all):
     if df_district.empty:
         return "green", 0.0, "No fire data for this district."
     count = df_district["fire_count"].sum()
-    gcol = _group_col(df_all, ["sigungu", "sido"])
-    if gcol:
-        all_counts = df_all.groupby(gcol)["fire_count"].sum().values
-    else:
-        return "yellow", 50.0, f"Fires: {count}"
-    level, pct = percentile_level(count, all_counts)
+    level, pct = percentile_level(count, district_distribution(df_all, "fire_count"))
     return level, pct, f"District fires: {count} (percentile {pct:.0f}%)"
 
 
@@ -201,10 +210,11 @@ def compute_safety_summaries(locations, datasets, transport_mode="car"):
     """Compute safety summaries for all locations and categories.
 
     Strategy:
-    1. Match each location to its nearest district.
-    2. Filter data for that district only.
-    3. Compare district metrics against all-district distribution.
+    1. Normalize every dataset to Seoul rows with a 'district' column.
+    2. Match each location to its nearest district.
+    3. Compare that district's metric against all 25 districts.
     """
+    datasets = {cat: add_district(df) for cat, df in datasets.items()}
     summaries = []
 
     for loc in locations:
