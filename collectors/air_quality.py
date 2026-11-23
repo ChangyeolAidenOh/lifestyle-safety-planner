@@ -38,6 +38,15 @@ SEOUL_STATIONS = [
     "관악구", "서초구", "강남구", "송파구", "강동구",
 ]
 
+def parse_data_time(value):
+    """AirKorea reports midnight as '24:00' of the previous day."""
+    if not isinstance(value, str) or not value:
+        return None
+    if value.endswith("24:00"):
+        day = pd.to_datetime(value[:10], errors="coerce")
+        return None if pd.isna(day) else day + pd.Timedelta(days=1)
+    return pd.to_datetime(value, errors="coerce")
+
 
 def fetch_station_list(sido="서울"):
     """Fetch measurement station list for a region."""
@@ -159,7 +168,7 @@ def collect_and_save(stations=None, output_dir=None):
         return
 
     df = pd.DataFrame(rows)
-    df["measure_date"] = pd.to_datetime(df["measure_date"], errors="coerce")
+    df["measure_date"] = pd.to_datetime(df["measure_date"].map(parse_data_time), errors="coerce")
 
     # Save to raw
     raw_path = Path(output_dir) / "air_quality.csv"
