@@ -1,15 +1,15 @@
-"""Collector for fire statistics.
+"""Collector for Seoul fire statistics (KOSIS Open API).
 
-Source: 소방청 화재 통계
-Download: KOSIS (kosis.kr) or nfa.go.kr → CSV
-Manual download required.
+Source: 서울특별시 소방재난본부, 원인별 화재발생(동별) 2020년 이후
+KOSIS table DT_201004_O160027_2020 (orgId 201). Rows are reported per
+dong and per district; this collector keeps the 25 district rows and the
+cause breakdown, so the output has one row per year, district and cause.
 
-Steps:
-1. Visit https://kosis.kr
-2. Search: "소방청_화재발생현황" or "시도별 화재 발생"
-3. Select: 시도, 시군구, 화재건수, 사망, 부상, 재산피해, 원인
-4. Download CSV → save to data/raw/fire_raw.csv
-5. Run: python collectors/fire.py
+Casualty and property damage columns are not part of this table and are
+written as 0 to keep the schema used by the loader and the dashboard.
+
+Usage (from the project root):
+    python -m collectors.fire
 """
 
 import sys
@@ -17,115 +17,92 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-import os
 import logging
+import os
 
 import pandas as pd
 
+from collectors.kosis import fetch_table
 from config import RAW_DIR, SAMPLE_DIR
 
 logger = logging.getLogger(__name__)
 
-EXPECTED_COLUMNS = {
-    "year": ["연도", "year", "기간"],
-    "sido": ["시도", "시도별", "sido"],
-    "sigungu": ["시군구", "시군구별", "sigungu"],
-    "fire_count": ["화재건수", "건수", "발생건수", "fire_count"],
-    "death_count": ["사망", "사망자", "death_count"],
-    "injury_count": ["부상", "부상자", "injury_count"],
-    "property_damage": ["재산피해", "피해액", "property_damage"],
-    "cause": ["원인", "화재원인", "cause"],
-}
+ORG_ID = "201"
+TABLE_ID = "DT_201004_O160027_2020"
+DEFAULT_YEARS = [2020, 2021, 2022, 2023, 2024]
+TOTAL_LABEL = "합계"
+
+SEOUL_DISTRICTS = [
+    "종로구", "중구", "용산구", "성동구", "광진구",
+    "동대문구", "중랑구", "성북구", "강북구", "도봉구",
+    "노원구", "은평구", "서대문구", "마포구", "양천구",
+    "강서구", "구로구", "금천구", "영등포구", "동작구",
+    "관악구", "서초구", "강남구", "송파구", "강동구",
+]
+
+OUTPUT_COLUMNS = ["year", "sido", "sigungu", "fire_count",
+                  "death_count", "injury_count", "property_damage", "cause"]
 
 
-def find_column(df, candidates):
-    for c in candidates:
-        for col in df.columns:
-            if c in col:
-                return col
-    return None
-
-
-def parse_fire_csv(filepath):
-    """Parse fire statistics CSV from KOSIS/NFA."""
-    df = pd.read_csv(filepath, encoding="utf-8-sig")
-
+def rows_to_frame(rows):
+    """Keep district rows of one year's response and split cause rows from totals."""
+    df = pd.DataFrame(rows)
     if df.empty:
-        df = pd.read_csv(filepath, encoding="cp949")
-
-    col_map = {}
-    for target, candidates in EXPECTED_COLUMNS.items():
-        found = find_column(df, candidates)
-        if found:
-            col_map[found] = target
-
-    df = df.rename(columns=col_map)
-
-    if "fire_count" not in df.columns and "sido" not in df.columns:
-        logger.warning("Cannot find key columns. Available: %s", list(df.columns))
-        return pd.DataFrame()
-
-    # Clean numeric columns
-    for col in ["fire_count", "death_count", "injury_count", "property_damage"]:
-        if col in df.columns:
-            df[col] = pd.to_numeric(
-                df[col].astype(str).str.replace(",", ""), errors="coerce"
-            ).fillna(0).astype(int)
-        else:
-            df[col] = 0
-
-    if "year" not in df.columns:
-        df["year"] = 2023
-
-    for col in ["sido", "sigungu", "cause"]:
-        if col not in df.columns:
-            df[col] = ""
-
-    return df[["year", "sido", "sigungu", "fire_count",
-               "death_count", "injury_count", "property_damage", "cause"]]
+        return df, df
+    df = df[df["C1_NM"].isin(SEOUL_DISTRICTS)].copy()
+    df["fire_count"] = pd.to_numeric(df["DT"], errors="coerce").fillna(0).astype(int)
+    df["year"] = df["PRD_DE"].astype(int)
+    df = df.rename(columns={"C1_NM": "sigungu", "C2_NM": "cause"})
+    totals = df[df["cause"] == TOTAL_LABEL][["year", "sigungu", "fire_count"]]
+    causes = df[df["cause"] != TOTAL_LABEL].copy()
+    causes["sido"] = "서울특별시"
+    for col in ["death_count", "injury_count", "property_damage"]:
+        causes[col] = 0
+    return causes[OUTPUT_COLUMNS], totals
 
 
-def collect_and_save(filepath=None, output_dir=None):
-    """Parse fire CSV and save."""
-    if filepath is None:
-        filepath = RAW_DIR / "fire_raw.csv"
+def check_totals(causes, totals):
+    """Return the number of (year, district) pairs whose cause rows do not add up to the total."""
+    summed = causes.groupby(["year", "sigungu"])["fire_count"].sum().reset_index()
+    merged = summed.merge(totals, on=["year", "sigungu"], suffixes=("_sum", "_total"))
+    return int((merged["fire_count_sum"] != merged["fire_count_total"]).sum()), len(merged)
 
-    if output_dir is None:
-        output_dir = RAW_DIR
 
-    if not Path(filepath).exists():
-        print(f"CSV not found: {filepath}")
-        print("Download from KOSIS (kosis.kr) and save as data/raw/fire_raw.csv")
-        print("Using existing sample data instead.")
-        return None
-
+def collect_and_save(years=None, output_dir=None):
+    """Fetch the fire table for each year and save district rows by cause."""
+    years = years or DEFAULT_YEARS
+    output_dir = Path(output_dir or RAW_DIR)
     os.makedirs(output_dir, exist_ok=True)
     os.makedirs(SAMPLE_DIR, exist_ok=True)
 
-    print(f"Parsing fire data from {filepath}...")
-    df = parse_fire_csv(filepath)
+    frames, total_frames = [], []
+    for year in years:
+        rows = fetch_table(ORG_ID, TABLE_ID, year, levels=2)
+        causes, totals = rows_to_frame(rows)
+        print(f"{year}: {len(rows)} rows received, {len(causes)} district cause rows")
+        frames.append(causes)
+        total_frames.append(totals)
 
-    if df.empty:
-        print("Parse failed. Check CSV format.")
-        return None
+    df = pd.concat(frames, ignore_index=True)
+    totals = pd.concat(total_frames, ignore_index=True)
+    mismatches, pairs = check_totals(df, totals)
+    print(f"total check: {pairs} year-district pairs, {mismatches} mismatched")
 
-    # Filter Seoul
-    df_seoul = df[df["sido"].str.contains("서울", na=False)].copy()
+    districts = df["sigungu"].nunique()
+    if districts != len(SEOUL_DISTRICTS):
+        logger.warning("Expected 25 districts, found %d", districts)
 
-    raw_path = Path(output_dir) / "fire_stats.csv"
+    raw_path = output_dir / "fire_stats.csv"
     df.to_csv(raw_path, index=False, encoding="utf-8-sig")
-    print(f"Saved (full): {raw_path} ({len(df)} rows)")
-
     sample_path = SAMPLE_DIR / "safety_fire.csv"
-    df_seoul.to_csv(sample_path, index=False, encoding="utf-8-sig")
-    print(f"Saved (Seoul): {sample_path} ({len(df_seoul)} rows)")
-
+    df.to_csv(sample_path, index=False, encoding="utf-8-sig")
+    print(f"saved {raw_path} and {sample_path} ({len(df)} rows, {districts} districts, years {min(years)}-{max(years)})")
     return df
 
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     df = collect_and_save()
-    if df is not None:
-        print(f"\nSample:\n{df.head()}")
-        print(f"\nSido counts:\n{df['sido'].value_counts().head()}")
+    latest = df[df["year"] == df["year"].max()]
+    by_district = latest.groupby("sigungu")["fire_count"].sum().sort_values(ascending=False)
+    print(f"\n{latest['year'].iloc[0]} fires by district (top 5):\n{by_district.head()}")
