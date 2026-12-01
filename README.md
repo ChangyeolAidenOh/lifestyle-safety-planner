@@ -41,8 +41,9 @@
          v
 [Layer 3: 3갈래 출력]
 |-- (A) 안전 & 예방 가이드
+|       |-- 같은 기준으로 고른 최대 3개 항목
 |       |-- Rule-based 기본 가이드
-|       |-- LLM 맞춤 가이드 (Ollama Qwen 2.5 / Anthropic Haiku fallback)
+|       |-- LLM 맞춤 가이드 (Anthropic Claude Sonnet 5.5)
 |       |-- A/B 비교 평가 패널
 |-- (B) 리워드 미션
 |       |-- 카테고리 트리거 미션 (8개)
@@ -76,7 +77,7 @@ Folium + V-World 배경지도, 동선 오버레이, 히트맵, 레이어 전환
 </p>
 
 ### 3. AI 맞춤 예방 가이드 + 리워드 미션 (Tab 3)
-Rule-based 기본 가이드와 **LLM(Ollama Qwen 2.5 7B) 맞춤 가이드를 A/B 비교**. 카테고리별 리워드 미션과 4단계 레벨 시스템.
+Rule-based 기본 가이드와 **LLM(Claude Sonnet 5.5) 맞춤 가이드를 A/B 비교**. 카테고리별 리워드 미션과 4단계 레벨 시스템.
 
 <p align="center">
   <img src="figures/tab3_action_guide.png" width="700" />
@@ -114,7 +115,7 @@ Rule-based 기본 가이드와 **LLM(Ollama Qwen 2.5 7B) 맞춤 가이드를 A/B
 ```
 Python 3.10 | PostgreSQL 16 (Docker) | CSV Fallback (Streamlit Cloud 배포용)
 XGBoost + SHAP (카테고리 기여도 분석)
-Ollama (Qwen 2.5 7B) + Anthropic Haiku (LLM 맞춤 가이드)
+Anthropic Claude Sonnet 5.5 (LLM 맞춤 가이드)
 Folium + V-World 배경지도 (국토교통부)
 Plotly + Streamlit (대시보드)
 공공데이터포털 API + CSV
@@ -126,10 +127,28 @@ Plotly + Streamlit (대시보드)
 
 | 항목 | 기본 가이드 (Rule-based) | AI 맞춤 가이드 (LLM) |
 |---|---|---|
+| 다루는 항목 | 경고 우선, 최대 3개 | 기본 가이드와 같은 3개 |
 | 생성 방식 | 카테고리 x 안전 수준 템플릿 매칭 | 프로필 + 안전 데이터 -> LLM 자연어 생성 |
-| 구체성 | 범용 ("교통사고 다발지역 주의") | 지역 특정 ("강남구 퇴근 시간대 사고 다발") |
-| 백엔드 | 없음 (즉시) | 1차: Ollama 로컬 / 2차: Anthropic Haiku |
+| 구체성 | 범용 ("교통사고 다발지역 주의") | 지역과 수치 인용 ("강남구 교통사고 다발지점 사고 318건 (서울 25개 구 중 가장 많음)") |
+| 엔진 | 없음 (즉시) | Anthropic Claude Sonnet 5.5 |
+| 클릭당 비용 | 없음 | 약 $0.005 (호출 1회, 프로필 5개 평균 실측) |
 | 평가 | A/B 비교 패널에서 사용자가 직접 평가 | 구체성, 실행 가능성, 톤 3개 기준 |
+
+### 엔진 변경 과정
+
+초기 개발 단계에서는 API 비용 없이 프롬프트를 반복 실험하기 위해 로컬 Ollama(Qwen 2.5 7B)를 1차 엔진으로, Anthropic을 대체 엔진으로 두었다. 배포 환경에서 맞춤 가이드를 실제로 동작시키는 단계에서 엔진을 Anthropic Claude 하나로 통일했다. 배포 환경에서는 로컬 모델을 쓸 수 없고, 같은 입력에 두 엔진이 서로 다른 답을 내면 A/B 비교 기준이 흔들리며, 자동 대체가 일어나면 어떤 엔진이 답했는지 알기 어려웠기 때문이다. 지금은 API 키가 없거나 호출이 실패하면 다른 모델로 넘어가지 않고 상태를 표시하며, 화면에 생성 모델 ID를 함께 보여 준다.
+
+### 모델 선택
+
+같은 프롬프트와 프로필 5개(거주지, 직장, 이동수단, 가구 유형이 서로 다름)로 Claude 세 모델을 비교했다 (`scripts/llm_model_compare.py`). 자동 검사는 5개다: 전달한 항목만 다뤘는지, 수치가 그대로인지, 순위가 그대로인지, 금지 표현이 없는지, 응답이 잘리지 않았는지.
+
+| 모델 | 자동 검사 통과 | 지시 준수 (형식, 라벨, 톤) | 클릭당 비용 | 응답 시간 |
+|---|---|---|---|---|
+| Claude Haiku 5.5 | 25 / 25 | 5개 중 2개에서 위치 라벨 또는 어미가 지시와 다름 | $0.0003 | 2.9초 |
+| Claude Sonnet 5.5 | 25 / 25 | 5개 모두 준수 | $0.0051 | 3.4초 |
+| Claude Opus 5.5 | 25 / 25 | 5개 모두 준수 (thinking을 끌 수 없어 출력 토큰 2배) | $0.0171 | 7.0초 |
+
+수치와 순위를 코드에서 계산해 넘기는 구조에서는 세 모델 모두 사실을 틀리지 않았다. Sonnet 5.5는 형식과 톤 지시를 가장 안정적으로 지켰고, Opus 5.5는 그보다 나은 점이 없이 대기 시간과 비용만 늘었다. Sonnet 5.5를 기본 모델로 둔다. 비용이 우선이면 `ANTHROPIC_MODEL=claude-haiku-5-5`로 바꾸면 되고, 정확성 검사 결과는 같다.
 
 ---
 
@@ -209,8 +228,10 @@ python -m streamlit run dashboard/app.py
 
 ### LLM 맞춤 가이드 (선택)
 
+`.env`에 `ANTHROPIC_API_KEY`를 넣으면 Tab 3의 AI 맞춤 가이드가 활성화된다. 키가 없으면 기본 가이드만 표시된다. 버튼 한 번에 드는 토큰과 비용은 아래 스크립트로 확인할 수 있다 (API 호출 1회).
+
 ```bash
-ollama pull qwen2.5:7b
+python -m scripts.llm_cost_dryrun
 ```
 
 배경지도는 `.env`의 `VWORLD_API_KEY`가 있으면 V-World, 없으면 OpenStreetMap으로 표시된다.
@@ -234,7 +255,7 @@ lifestyle-safety-planner/
 |   |-- safety_scorer.py                   # 자치구 정규화 + 백분위 안전 수준
 |   |-- xgb_explainer.py                   # XGBoost 학습 + SHAP 기여도 분석
 |-- llm/
-|   |-- backend.py                         # Ollama + Anthropic Haiku 라우터
+|   |-- backend.py                         # Anthropic Claude 백엔드 + 토큰 사용량 집계
 |   |-- prompts.py                         # 한국어 프롬프트 (wellness 톤)
 |   |-- guide_generator.py                 # Rule-based + LLM A/B 가이드 생성
 |-- dashboard/
@@ -249,6 +270,8 @@ lifestyle-safety-planner/
 |   |-- init_db.sql                        # PostgreSQL 3-tier 스키마
 |   |-- load_to_postgres.py                # CSV -> raw -> staging -> mart 적재
 |   |-- auto_refresh.py                    # RPA 자동 갱신 (cron 연동)
+|   |-- llm_cost_dryrun.py                 # 맞춤 가이드 1회 생성의 토큰과 비용 측정
+|   |-- llm_model_compare.py               # 프로필 5개로 Claude 모델 비교 (자동 검사 + 비용)
 |   |-- generate_sample_data.py            # 샘플 데이터 생성
 |-- data/
 |   |-- raw/                               # 수집 원본 데이터
@@ -276,9 +299,10 @@ lifestyle-safety-planner/
 - XGBoost 2.0+ / SHAP 호환을 위한 3단계 fallback: TreeExplainer -> Explainer(callable) -> feature_importances_.
 
 ### LLM 개인화
+- 기본 가이드와 같은 선택 함수로 항목을 고른다: 카테고리별로 더 나쁜 위치를 남기고, 경고를 먼저, 최대 3개.
+- 수치와 순위 문구("서울 25개 구 중 가장 많음")는 코드에서 계산해 넘기고, 모델에는 그대로 인용하라고 지시한다.
+- 프로필은 사이드바에 보이는 한글 그대로(연령대, 가구 유형, 이동수단) 전달한다.
 - System prompt에 PM2.5 기준값과 wellness 톤 규칙을 포함한다.
-- 로컬 Ollama (Qwen 2.5 7B)를 먼저 호출하고, 연결되지 않으면 Anthropic Haiku로 넘어간다.
-- "양호" 카테고리는 LLM에 전달하지 않아 입력 토큰을 줄인다.
 
 ---
 
@@ -291,8 +315,13 @@ lifestyle-safety-planner/
 | 에어코리아가 자정을 전날 "24:00"으로 표기해 시각 파싱 실패 | 다음 날 00:00으로 변환, 키 값이 비어 있는 행은 적재 단계에서 건너뛰고 건수를 출력 |
 | 배경지도 제공처의 정책 변경으로 지도에 워터마크 표시 | 국토교통부 V-World WMTS로 교체, 키가 없으면 OpenStreetMap으로 대체 |
 | XGBoost 2.0 + SHAP 호환 오류 | 3단계 fallback (TreeExplainer -> callable -> feature_importances_) |
-| LLM 응답 길이 / 품질 불안정 | max_tokens 제한 + "양호 제외" 입력 압축 + 기준값 가이드 |
-| Streamlit Cloud에서 Ollama 불가 | LLMRouter 자동 fallback (로컬 -> 클라우드) |
+| LLM이 백분위를 "상위 N%"로 바꾸면서 일부 항목을 반대로 변환 | 순위 문구를 코드에서 계산해 넘기고, 모델은 그대로 인용만 하도록 지시 |
+| LLM이 길이 지시를 무시하고 7개 항목을 쓰다가 응답 한도에서 문장 중간에 잘림 | 길이를 프롬프트에 맡기지 않고, 기본 가이드와 같은 선택 함수로 최대 3개 항목만 전달 |
+| 같은 프롬프트인데 호출마다 제목이 붙거나 문단 형식이 바뀜 | 출력 형식을 프롬프트에 명시 (`- **카테고리 (위치)**: ` 한 줄, 제목과 맺음말 없음) |
+| 내부 코드값(air_quality, work, 30s)이 그대로 프롬프트에 들어가 모델이 라벨을 임의로 만듦 | 카테고리, 위치, 프로필을 화면과 같은 한글 이름으로 변환해 전달 |
+| 화면에 쓰이지 않는 두 번째 LLM 호출(리워드 설명)이 클릭마다 실행 | 기본값에서 제외해 클릭당 호출 1회 |
+| 로컬 엔진이 꺼져 있을 때 대체 엔진으로 조용히 넘어가 어떤 모델이 답했는지 불분명 | 엔진을 하나로 통일, 키가 없거나 호출이 실패하면 상태를 표시, 화면에 모델 ID 표시 |
+| Claude 5.5 세대 API 변경 (temperature 미지원, thinking 기본 활성, thinking을 끄는 값이 모델마다 다르고 Opus 5.5는 끌 수 없음) | temperature 제거, 모델별 값으로 thinking 끄기 (Sonnet 5.5 `between_tools`, Haiku 5.5 `disabled`, Opus 5.5는 필드 생략 + max_tokens 여유분), 응답에서 text 블록만 추출 |
 | CSV fallback과 PostgreSQL 이중 구조 | `USE_CSV_FALLBACK` 플래그로 전환, DB 조회 실패 시 CSV로 자동 대체 |
 
 ---
@@ -313,7 +342,7 @@ lifestyle-safety-planner/
 | 공공데이터 리스크 스코어링 | cnp-voc-pipeline | 위치 -> 안전 카테고리 |
 | XGBoost + SHAP | sensor-governance-platform | 카테고리 기여도 분해 |
 | PostgreSQL 3-tier ETL | sportswear-brand-monitor | 공공데이터 파이프라인 (raw -> staging -> mart) |
-| 멀티 백엔드 LLM 라우터 | consumer-signal-agentic-platform | LLMRouter (로컬 -> 클라우드 fallback) |
+| 명시적 LLM 설정 + 화면에 모델 표시 | consumer-signal-agentic-platform | 단일 엔진, 대체 없이 상태 표시 |
 | CSV Fallback 배포 | sportswear-brand-monitor | Streamlit Cloud 배포 |
 
 ---
