@@ -142,58 +142,77 @@ def percentile_level(value, distribution):
     return "red", round(pct, 1)
 
 
+def rank_text(value, distribution, higher_word="많음"):
+    """Describe a district's rank in Korean, computed here so the LLM never converts percentiles.
+
+    Rank 1 is the largest value. Ties share the better rank.
+    """
+    dist = np.sort(np.asarray(distribution, dtype=float))
+    total = len(dist)
+    rank = total - np.searchsorted(dist, value, side="right") + 1
+    if rank == 1:
+        return f"서울 {total}개 구 중 가장 {higher_word}"
+    return f"서울 {total}개 구 중 {rank}번째로 {higher_word}"
+
+
 def score_traffic(df_district, df_all):
     if df_district.empty:
-        return "green", 0.0, "No traffic accident data for this district."
-    count = df_district["accident_count"].sum()
-    level, pct = percentile_level(count, district_distribution(df_all, "accident_count"))
-    return level, pct, f"District accidents: {count} (percentile {pct:.0f}%)"
+        return "green", 0.0, "교통사고 다발지점 기록 없음"
+    count = int(df_district["accident_count"].sum())
+    dist = district_distribution(df_all, "accident_count")
+    level, pct = percentile_level(count, dist)
+    return level, pct, f"교통사고 다발지점 사고 {count}건 ({rank_text(count, dist)})"
 
 
 def score_crime(df_district, df_all):
     if df_district.empty:
-        return "green", 0.0, "No crime data for this district."
-    count = df_district["occurrence"].sum()
-    level, pct = percentile_level(count, district_distribution(df_all, "occurrence"))
-    return level, pct, f"District crime: {count} (percentile {pct:.0f}%)"
+        return "green", 0.0, "범죄 발생 기록 없음"
+    count = int(df_district["occurrence"].sum())
+    dist = district_distribution(df_all, "occurrence")
+    level, pct = percentile_level(count, dist)
+    return level, pct, f"범죄 발생 {count:,}건 ({rank_text(count, dist)})"
 
 
 def score_air_quality(df_district, df_all):
     if df_district.empty:
-        return "green", 0.0, "No air quality data for this district."
+        return "green", 0.0, "대기질 측정 기록 없음"
     avg_pm25 = df_district["pm25"].mean()
     all_avgs = district_distribution(df_all, "pm25", agg="mean")
     if len(all_avgs) == 0:
-        return "yellow", 50.0, f"PM2.5 avg: {avg_pm25:.1f}"
+        return "yellow", 50.0, f"PM2.5 평균 {avg_pm25:.1f}㎍/㎥"
     level, pct = percentile_level(avg_pm25, all_avgs)
-    return level, pct, f"PM2.5 avg: {avg_pm25:.1f} ug/m3 (percentile {pct:.0f}%)"
+    rank = rank_text(avg_pm25, all_avgs, "높음").replace("서울 ", "측정값이 있는 서울 ")
+    return level, pct, f"PM2.5 평균 {avg_pm25:.1f}㎍/㎥ ({rank})"
 
 
 def score_medical_access(df_district, df_all):
     if df_district.empty:
-        return "red", 90.0, "No medical facility data for this district."
+        return "red", 90.0, "의료기관 기록 없음"
     count = len(df_district)
-    level, pct = percentile_level(count, district_distribution(df_all))
+    dist = district_distribution(df_all)
+    level, pct = percentile_level(count, dist)
     # More facilities means better access, so the scale is inverted.
     inv_level = {"green": "red", "yellow": "yellow", "red": "green"}.get(level, level)
     inv_pct = 100 - pct
-    return inv_level, inv_pct, f"Medical facilities: {count}"
+    return inv_level, inv_pct, f"의료기관 {count}곳 ({rank_text(count, dist)})"
 
 
 def score_flood(df_district, df_all):
     if df_district.empty:
-        return "green", 0.0, "No flood history for this district."
+        return "green", 0.0, "침수 기록 없음"
     count = len(df_district)
-    level, pct = percentile_level(count, district_distribution(df_all))
-    return level, pct, f"Flood records: {count} (percentile {pct:.0f}%)"
+    dist = district_distribution(df_all)
+    level, pct = percentile_level(count, dist)
+    return level, pct, f"침수 기록 {count}건 ({rank_text(count, dist)})"
 
 
 def score_fire(df_district, df_all):
     if df_district.empty:
-        return "green", 0.0, "No fire data for this district."
-    count = df_district["fire_count"].sum()
-    level, pct = percentile_level(count, district_distribution(df_all, "fire_count"))
-    return level, pct, f"District fires: {count} (percentile {pct:.0f}%)"
+        return "green", 0.0, "화재 발생 기록 없음"
+    count = int(df_district["fire_count"].sum())
+    dist = district_distribution(df_all, "fire_count")
+    level, pct = percentile_level(count, dist)
+    return level, pct, f"화재 발생 {count}건 ({rank_text(count, dist)})"
 
 
 SCORERS = {
@@ -239,7 +258,7 @@ def compute_safety_summaries(locations, datasets, transport_mode="car"):
                 category=cat,
                 level=level,
                 score=score,
-                detail=f"[{district}] {detail}",
+                detail=f"{district} {detail}",
                 location_type=loc.location_type,
             ))
 
