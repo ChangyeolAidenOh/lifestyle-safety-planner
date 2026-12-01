@@ -7,7 +7,7 @@ from llm.guide_generator import (
     generate_rule_based_guide,
     generate_llm_guide,
 )
-from llm.backend import LLMRouter
+from llm.backend import AnthropicBackend, LLMUnavailable
 
 
 def render():
@@ -45,27 +45,23 @@ def render():
 
     with col_llm:
         st.markdown("##### AI 맞춤 가이드")
-        if st.button("맞춤 가이드 생성", key="gen_llm_safety"):
+        backend = AnthropicBackend.from_config()
+        if not backend.is_available():
+            st.info("AI 맞춤 가이드는 API 키가 설정된 환경에서만 생성됩니다. 왼쪽의 기본 가이드를 참고해주세요.")
+        elif st.button("맞춤 가이드 생성", key="gen_llm_safety"):
             with st.spinner("프로필 기반 가이드 생성 중..."):
                 try:
-                    router = LLMRouter.from_config()
-                    llm_guides = generate_llm_guide(profile, summaries, router)
-                    safety_llm = [g for g in llm_guides if g.guide_type == "safety"]
-                    if safety_llm:
-                        for g in safety_llm:
-                            st.markdown(g.content)
-                        backend_name = {
-                            "primary": "Ollama (로컬)",
-                            "fallback": "Anthropic Haiku",
-                        }.get(router.active_backend, router.active_backend)
-                        st.caption(f"생성 엔진: {backend_name}")
-                        st.session_state["llm_safety_output"] = safety_llm[0].content
-                    else:
-                        st.warning("LLM 연결을 확인해주세요. Ollama가 실행 중인지 확인하세요.")
-                except Exception as e:
-                    st.error(f"생성 오류: {e}")
-        elif "llm_safety_output" in st.session_state:
+                    llm_guides = generate_llm_guide(profile, summaries, backend)
+                except LLMUnavailable:
+                    st.error("AI 맞춤 가이드를 생성하지 못했습니다. 잠시 후 다시 시도해주세요.")
+                    llm_guides = []
+                safety_llm = [g for g in llm_guides if g.guide_type == "safety"]
+                if safety_llm:
+                    st.session_state["llm_safety_output"] = safety_llm[0].content
+                    st.session_state["llm_safety_model"] = backend.model
+        if "llm_safety_output" in st.session_state:
             st.markdown(st.session_state["llm_safety_output"])
+            st.caption(f"생성 엔진: {st.session_state.get('llm_safety_model', '')}")
 
     # ── A/B 비교 평가 ──
     with st.expander("A/B 비교: 기본 가이드 vs AI 맞춤 가이드"):

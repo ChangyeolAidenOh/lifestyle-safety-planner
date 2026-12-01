@@ -22,8 +22,7 @@ plotly>=5.18
 streamlit>=1.30
 
 # LLM
-ollama>=0.3
-anthropic>=0.40
+anthropic>=0.102
 
 # Data collection
 requests>=2.31

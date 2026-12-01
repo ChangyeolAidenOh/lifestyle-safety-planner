@@ -24,11 +24,8 @@ DB_CONFIG = {
 }
 
 # LLM
-LLM_BACKEND = os.getenv("LLM_BACKEND", "ollama")  # ollama | anthropic
-OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
 ANTHROPIC_API_KEY = os.getenv("ANTHROPIC_API_KEY", "")
-ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-haiku-4-5-20251001")
+ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
 # Public Data API Keys
 DATA_GO_KR_API_KEY = os.getenv("DATA_GO_KR_API_KEY", "")

@@ -6,7 +6,7 @@ Produces both outputs for A/B comparison in dashboard.
 import logging
 from dataclasses import dataclass, field
 
-from llm.backend import LLMRouter
+from llm.backend import AnthropicBackend
 from llm.prompts import (
     SYSTEM_PROMPT,
     SAFETY_GUIDE_PROMPT,
@@ -42,6 +42,48 @@ class GuideOutput:
     content: str = ""
     source: str = "rule_based"   # rule_based / llm
     guide_type: str = "safety"   # safety / reward / consultation
+
+
+# ================================================================
+# Korean display names passed to the LLM instead of internal codes
+# ================================================================
+
+CATEGORY_NAMES = {
+    "traffic": "교통 안전",
+    "crime": "생활 안전",
+    "flood": "자연재해",
+    "air_quality": "건강 환경",
+    "medical_access": "의료 접근성",
+    "fire": "화재 안전",
+}
+
+LOCATION_NAMES = {"home": "거주지", "work": "직장", "commute": "출퇴근 경로"}
+
+TRANSPORT_NAMES = {
+    "car": "자가용", "subway": "지하철", "bus": "버스",
+    "walk": "도보", "bicycle": "자전거",
+}
+
+AGE_NAMES = {
+    "20s": "20대", "30s": "30대", "40s": "40대",
+    "50s": "50대", "60+": "60대 이상",
+}
+
+FAMILY_NAMES = {
+    "1person": "1인 가구", "couple": "부부",
+    "family_with_kids": "자녀 동반", "family_with_parents": "부모 동거",
+}
+
+
+def profile_fields(profile):
+    """Translate profile codes into the Korean labels shown in the sidebar."""
+    return {
+        "age_group": AGE_NAMES.get(profile.age_group, profile.age_group),
+        "family_info": FAMILY_NAMES.get(profile.family_info, profile.family_info),
+        "transport_mode": TRANSPORT_NAMES.get(profile.transport_mode, profile.transport_mode),
+        "home_area": profile.home_area,
+        "work_area": profile.work_area,
+    }
 
 
 # ================================================================
@@ -101,30 +143,34 @@ REWARD_TEMPLATES = {
 }
 
 
+def select_alerts(summaries, limit=3):
+    """Pick the categories both guides cover: worst location per category, red first.
+
+    Within the same level the higher score (more concerning) comes first.
+    Using one selection for both guides keeps the A/B comparison on the same items.
+    """
+    rank = {"red": 0, "yellow": 1}
+    worst = {}
+    for s in summaries:
+        if s.level not in rank:
+            continue
+        cur = worst.get(s.category)
+        if cur is None or (rank[s.level], -s.score) < (rank[cur.level], -cur.score):
+            worst[s.category] = s
+    return sorted(worst.values(), key=lambda s: (rank[s.level], -s.score))[:limit]
+
+
 def generate_rule_based_guide(profile, summaries):
     """Generate guide using rule-based templates.
 
-    Deduplicates by category: takes worst level across locations.
+    Covers the categories chosen by select_alerts.
 
     Returns:
         list[GuideOutput]
     """
     outputs = []
 
-    # Deduplicate: pick worst level per category
-    cat_worst = {}
-    for s in summaries:
-        if s.level not in ("red", "yellow"):
-            continue
-        rank = {"red": 0, "yellow": 1}
-        if s.category not in cat_worst or rank.get(s.level, 2) < rank.get(cat_worst[s.category].level, 2):
-            cat_worst[s.category] = s
-
-    # Sort by severity and pick top 3
-    alert_cats = sorted(
-        cat_worst.values(),
-        key=lambda s: {"red": 0, "yellow": 1}.get(s.level, 2),
-    )[:3]
+    alert_cats = select_alerts(summaries)
 
     for s in alert_cats:
         template = RULE_TEMPLATES.get(s.category, {}).get(s.level, "")
@@ -156,25 +202,29 @@ def generate_rule_based_guide(profile, summaries):
     return outputs
 
 
-def generate_llm_guide(profile, summaries, router=None):
+def generate_llm_guide(profile, summaries, backend=None, include_reward=False):
     """Generate personalized guide using LLM.
 
-    Only sends non-green (alert/caution) items to reduce tokens.
+    Sends only the categories chosen by select_alerts, the same ones the
+    rule-based guide covers.
+    The reward mission description is a second LLM call and is skipped
+    unless include_reward is True.
 
     Returns:
-        list[GuideOutput] or empty list if LLM unavailable.
+        list[GuideOutput]. Raises llm.backend.LLMUnavailable when the
+        API key is missing or the call fails.
     """
-    if router is None:
-        router = LLMRouter.from_config()
+    if backend is None:
+        backend = AnthropicBackend.from_config()
 
-    # Build compact safety summary - only non-green items
     level_kr = {"green": "양호", "yellow": "주의", "red": "경고"}
+    alerts = select_alerts(summaries)
     summary_lines = []
-    for s in summaries:
-        if s.level == "green":
-            continue
+    for s in alerts:
         summary_lines.append(
-            f"- {s.category} ({s.location_type}): {level_kr.get(s.level, '')} | {s.detail}"
+            f"- {CATEGORY_NAMES.get(s.category, s.category)} "
+            f"({LOCATION_NAMES.get(s.location_type, s.location_type)}): "
+            f"{level_kr.get(s.level, '')} | {s.detail}"
         )
 
     if not summary_lines:
@@ -182,15 +232,10 @@ def generate_llm_guide(profile, summaries, router=None):
 
     safety_text = "\n".join(summary_lines)
 
-    prompt = SAFETY_GUIDE_PROMPT.format(
-        age_group=profile.age_group,
-        home_area=profile.home_area,
-        work_area=profile.work_area,
-        transport_mode=profile.transport_mode,
-        safety_summary=safety_text,
-    )
+    fields = profile_fields(profile)
+    prompt = SAFETY_GUIDE_PROMPT.format(safety_summary=safety_text, **fields)
 
-    result = router.generate(prompt, system=SYSTEM_PROMPT, max_tokens=300)
+    result = backend.generate(prompt, system=SYSTEM_PROMPT, max_tokens=600)
     outputs = []
 
     if result:
@@ -199,12 +244,15 @@ def generate_llm_guide(profile, summaries, router=None):
             source="llm",
             guide_type="safety",
         ))
-        logger.info("LLM guide generated via %s backend.", router.active_backend)
+        logger.info("LLM guide generated with %s.", backend.model)
     else:
-        logger.warning("LLM generation failed; returning empty.")
+        logger.warning("LLM returned an empty response.")
+
+    if not include_reward:
+        return outputs
 
     # Generate reward mission descriptions
-    alert_cats = [s.category for s in summaries if s.level in ("red", "yellow")]
+    alert_cats = [s.category for s in alerts]
     mission_lines = []
     for cat in alert_cats[:3]:
         for m in REWARD_TEMPLATES.get(cat, []):
@@ -212,12 +260,13 @@ def generate_llm_guide(profile, summaries, router=None):
 
     if mission_lines:
         reward_prompt = REWARD_MISSION_PROMPT.format(
-            age_group=profile.age_group,
-            transport_mode=profile.transport_mode,
-            alert_categories=", ".join(alert_cats[:3]),
+            age_group=fields["age_group"],
+            family_info=fields["family_info"],
+            transport_mode=fields["transport_mode"],
+            alert_categories=", ".join(CATEGORY_NAMES.get(c, c) for c in alert_cats[:3]),
             mission_list="\n".join(mission_lines),
         )
-        reward_result = router.generate(reward_prompt, system=SYSTEM_PROMPT)
+        reward_result = backend.generate(reward_prompt, system=SYSTEM_PROMPT)
         if reward_result:
             outputs.append(GuideOutput(
                 content=reward_result,
@@ -228,14 +277,14 @@ def generate_llm_guide(profile, summaries, router=None):
     return outputs
 
 
-def generate_guide_ab(profile, summaries, router=None):
+def generate_guide_ab(profile, summaries, backend=None):
     """Generate both rule-based and LLM guides for A/B comparison.
 
     Returns:
         dict with keys 'rule_based' and 'llm', each a list of GuideOutput.
     """
     rule_outputs = generate_rule_based_guide(profile, summaries)
-    llm_outputs = generate_llm_guide(profile, summaries, router)
+    llm_outputs = generate_llm_guide(profile, summaries, backend)
 
     return {
         "rule_based": rule_outputs,
