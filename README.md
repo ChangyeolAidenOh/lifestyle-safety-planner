@@ -28,7 +28,8 @@
 [Layer 1: 공공데이터 수집 및 적재]
 |-- 교통사고 다발지점 (도로교통공단 TAAS API)
 |-- 대기질 (에어코리아 API)
-|-- 범죄 / 화재 / 침수 이력 / 의료기관 (CSV 파서)
+|-- 화재 원인별 (KOSIS API)
+|-- 범죄 / 침수 이력 / 의료기관 (CSV 파서)
 |-- PostgreSQL raw -> staging -> mart (Streamlit Cloud는 CSV fallback)
          |
          v
@@ -102,7 +103,7 @@ Rule-based 기본 가이드와 **LLM(Claude Sonnet 5.5) 맞춤 가이드를 A/B 
 | 교통사고 다발지점 | 도로교통공단 (TAAS) | API (data.go.kr) | 실데이터 | 2022~2023년 전국 1,242지점 중 서울 150지점 사용 |
 | 대기질 | 에어코리아 | API (data.go.kr) | 실데이터 | 종로구, 강남구, 마포구 측정소 시간별 PM2.5 / PM10 |
 | 범죄 발생 | 경찰청 | CSV 파서 | 샘플 | 서울 25개 구 |
-| 화재 | 소방청 | CSV 파서 | 샘플 | 서울 25개 구 |
+| 화재 | 서울특별시 소방재난본부 (KOSIS) | API (kosis.kr) | 실데이터 | 2020~2024년 서울 25개 구, 원인별 |
 | 침수 이력 | 서울시 열린데이터광장 | CSV 파서 | 샘플 | 서울 10개 구 |
 | 의료기관 | 건강보험심사평가원 | CSV 파서 | 샘플 | 서울 25개 구 |
 
@@ -118,7 +119,7 @@ XGBoost + SHAP (카테고리 기여도 분석)
 Anthropic Claude Sonnet 5.5 (LLM 맞춤 가이드)
 Folium + V-World 배경지도 (국토교통부)
 Plotly + Streamlit (대시보드)
-공공데이터포털 API + CSV
+공공데이터포털 API + KOSIS API + CSV
 ```
 
 ---
@@ -137,10 +138,6 @@ Plotly + Streamlit (대시보드)
 ### 엔진 변경 과정
 
 초기 개발 단계에서는 API 비용 없이 프롬프트를 반복 실험하기 위해 로컬 Ollama(Qwen 2.5 7B)를 1차 엔진으로, Anthropic을 대체 엔진으로 두었다. 배포 환경에서 맞춤 가이드를 실제로 동작시키는 단계에서 엔진을 Anthropic Claude 하나로 통일했다. 배포 환경에서는 로컬 모델을 쓸 수 없고, 같은 입력에 두 엔진이 서로 다른 답을 내면 A/B 비교 기준이 흔들리며, 자동 대체가 일어나면 어떤 엔진이 답했는지 알기 어려웠기 때문이다. 지금은 API 키가 없거나 호출이 실패하면 다른 모델로 넘어가지 않고 상태를 표시하며, 화면에 생성 모델 ID를 함께 보여 준다.
-
-### 비용 관리
-
-세션당 생성 횟수 제한이나 API 지출 한도를 두는 방안을 검토했지만 적용하지 않았다. 측정한 클릭당 비용 기준으로 데모 규모에서는 비용이 부담이 되지 않고, 제한을 걸어 두면 실제 사용에서 비용이 어떻게 쌓이는지 볼 수 없기 때문이다. 서비스 운영에서는 비용 자체가 관찰해야 할 지표라고 판단했다. 호출마다 입력과 출력 토큰을 집계하므로(`llm/backend.py`), 사용량이 예상을 벗어나면 그때 제한을 추가한다.
 
 ### 모델 선택
 
@@ -191,7 +188,7 @@ python scripts/auto_refresh.py --air-only
 # 전체 갱신 (CSV 재파싱 + API)
 python scripts/auto_refresh.py
 
-# 교통사고 포함 전체 (주간)
+# 교통사고, 화재 포함 전체 (주간)
 python scripts/auto_refresh.py --full
 
 # Cron 예시: 매일 06시 대기질 갱신
@@ -232,7 +229,7 @@ python -m streamlit run dashboard/app.py
 
 ### LLM 맞춤 가이드 (선택)
 
-`.env`에 `ANTHROPIC_API_KEY`를 넣으면 Tab 3의 AI 맞춤 가이드가 활성화된다. 키가 없으면 기본 가이드만 표시된다. Streamlit Cloud에서는 같은 두 값을 앱의 Secrets에 넣는다. 버튼 한 번에 드는 토큰과 비용은 아래 스크립트로 확인할 수 있다 (API 호출 1회).
+`.env`에 `ANTHROPIC_API_KEY`를 넣으면 Tab 3의 AI 맞춤 가이드가 활성화된다. 키가 없으면 기본 가이드만 표시된다. 버튼 한 번에 드는 토큰과 비용은 아래 스크립트로 확인할 수 있다 (API 호출 1회).
 
 ```bash
 python -m scripts.llm_cost_dryrun
@@ -253,7 +250,8 @@ lifestyle-safety-planner/
 |   |-- crime.py                           # 범죄 통계 CSV 파서
 |   |-- flood.py                           # 침수 이력 CSV 파서
 |   |-- medical.py                         # 의료기관 CSV 파서
-|   |-- fire.py                            # 화재 통계 CSV 파서
+|   |-- fire.py                            # 화재 통계 API 수집기 (KOSIS)
+|   |-- kosis.py                           # KOSIS Open API 클라이언트
 |-- pipeline/
 |   |-- db.py                              # PostgreSQL 조회 + CSV fallback
 |   |-- safety_scorer.py                   # 자치구 정규화 + 백분위 안전 수준
@@ -276,6 +274,7 @@ lifestyle-safety-planner/
 |   |-- auto_refresh.py                    # RPA 자동 갱신 (cron 연동)
 |   |-- llm_cost_dryrun.py                 # 맞춤 가이드 1회 생성의 토큰과 비용 측정
 |   |-- llm_model_compare.py               # 프로필 5개로 Claude 모델 비교 (자동 검사 + 비용)
+|   |-- kosis_probe.py                     # KOSIS 통계표 검색과 구조 확인
 |   |-- generate_sample_data.py            # 샘플 데이터 생성
 |-- data/
 |   |-- raw/                               # 수집 원본 데이터
@@ -317,6 +316,7 @@ lifestyle-safety-planner/
 | 공공데이터 해상도 불일치 (지점 / 관할 / 측정소) | 모든 지표를 자치구 단위로 집계해 비교 |
 | 주소 표기 차이로 구 매칭 오류 ("중구"가 다른 시의 중구까지 포함, 전국 지점 단위 집계로 백분위가 한쪽으로 쏠림) | 정규식으로 자치구명을 추출해 서울 25개 구로 한정하고, 0건 구까지 포함한 25개 구 분포로 백분위 계산 |
 | 에어코리아가 자정을 전날 "24:00"으로 표기해 시각 파싱 실패 | 다음 날 00:00으로 변환, 키 값이 비어 있는 행은 적재 단계에서 건너뛰고 건수를 출력 |
+| KOSIS API가 키에 따옴표가 없는 비표준 JSON을 반환해 파싱 실패 | 키를 따옴표로 감싼 뒤 파싱하는 클라이언트로 통일, 연도별 호출로 요청당 셀 제한 회피 |
 | 배경지도 제공처의 정책 변경으로 지도에 워터마크 표시 | 국토교통부 V-World WMTS로 교체, 키가 없으면 OpenStreetMap으로 대체 |
 | XGBoost 2.0 + SHAP 호환 오류 | 3단계 fallback (TreeExplainer -> callable -> feature_importances_) |
 | LLM이 백분위를 "상위 N%"로 바꾸면서 일부 항목을 반대로 변환 | 순위 문구를 코드에서 계산해 넘기고, 모델은 그대로 인용만 하도록 지시 |
@@ -353,10 +353,11 @@ lifestyle-safety-planner/
 
 ## 향후 로드맵
 
-- [ ] 범죄, 화재, 침수 이력, 의료기관 실데이터 교체
+- [ ] 범죄, 침수 이력, 의료기관 실데이터 교체
 - [ ] 대기질 서울 25개 구 측정소 전체 수집
 - [ ] 출퇴근 경로가 지나는 구를 가중 평균에 반영
 - [ ] XGBoost 타깃을 외부 결과 지표로 교체
+- [ ] 배포 환경에 LLM 맞춤 가이드 연결
 - [ ] 서울 외 수도권 (경기 / 인천) 확장
 - [ ] 리워드 미션 완료 인증 UI (카메라 / GPS 연동)
 - [ ] SHAP Waterfall 차트 추가 (개별 지표 상세)
