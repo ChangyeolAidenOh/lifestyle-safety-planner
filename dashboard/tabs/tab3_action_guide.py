@@ -169,7 +169,7 @@ def render():
                 <span style="font-size:13px; color:#666;">{earned}P 적립</span>
             </div>
             <div style="background:#e2e8f0; border-radius:6px; height:8px; overflow:hidden;">
-                <div style="background:#A3D043; height:100%; width:{progress_pct}%; border-radius:6px;"></div>
+                <div style="background:#6366f1; height:100%; width:{progress_pct}%; border-radius:6px;"></div>
             </div>
             <div style="font-size:11px; color:#999; margin-top:4px;">{next_msg}</div>
         </div>
