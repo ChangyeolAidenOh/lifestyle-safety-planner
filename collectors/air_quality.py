@@ -16,13 +16,12 @@ import time
 import requests
 import pandas as pd
 
-from config import AIRKOREA_API_KEY, DATA_GO_KR_API_KEY, RAW_DIR, SAMPLE_DIR
+from config import DATA_GO_KR_API_KEY, RAW_DIR, SAMPLE_DIR
 
 logger = logging.getLogger(__name__)
 
-# Use AIRKOREA key if set, otherwise fall back to DATA_GO_KR key
 def _get_api_key():
-    return AIRKOREA_API_KEY or DATA_GO_KR_API_KEY
+    return DATA_GO_KR_API_KEY
 
 # Endpoints
 STATION_LIST_URL = "http://apis.data.go.kr/B552584/MsrstnInfoInqireSvc/getMsrstnList"

@@ -29,7 +29,7 @@ ANTHROPIC_MODEL = os.getenv("ANTHROPIC_MODEL", "claude-sonnet-5-5")
 
 # Public Data API Keys
 DATA_GO_KR_API_KEY = os.getenv("DATA_GO_KR_API_KEY", "")
-AIRKOREA_API_KEY = os.getenv("AIRKOREA_API_KEY", "")
+KOSIS_API_KEY = os.getenv("KOSIS_API_KEY", "")
 VWORLD_API_KEY = os.getenv("VWORLD_API_KEY", "")
 
 # Safety scoring weights (time-weighted average)

@@ -70,13 +70,26 @@ def refresh_traffic():
     return False
 
 
+def refresh_fire():
+    """Refresh fire statistics (KOSIS API, annual)."""
+    logger.info("Refreshing fire data...")
+    try:
+        from collectors.fire import collect_and_save
+        df = collect_and_save()
+        if df is not None:
+            logger.info("Fire: %d rows collected.", len(df))
+            return True
+    except Exception as e:
+        logger.error("Fire refresh failed: %s", e)
+    return False
+
+
 def refresh_csv_collectors():
     """Check and re-parse CSV-based collectors if raw files exist."""
     csv_collectors = [
         ("crime", "crime_raw.csv"),
         ("flood", "flood_raw.csv"),
         ("medical", "medical_raw.csv"),
-        ("fire", "fire_raw.csv"),
     ]
 
     results = {}
@@ -119,7 +132,7 @@ def main():
     parser = argparse.ArgumentParser(description="Automated data refresh")
     parser.add_argument(
         "--full", action="store_true",
-        help="Run full refresh including annual data (traffic)",
+        help="Run full refresh including annual data (traffic, fire)",
     )
     parser.add_argument(
         "--air-only", action="store_true",
@@ -141,8 +154,9 @@ def main():
         results.update(csv_results)
 
     if args.full:
-        # Traffic: annual data, refresh weekly
+        # Annual data, refresh weekly
         results["traffic"] = refresh_traffic()
+        results["fire"] = refresh_fire()
 
     write_status(results)
 
